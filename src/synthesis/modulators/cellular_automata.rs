@@ -16,8 +16,15 @@
 //! - **Audio Processing (`Processor`)**: Drives a 4-band TPT SVF rhythmic filter gate,
 //!   a bitmask waveshaper, or a spectral tilt modulator.
 
+use crate::synthesis::filters::Tilt;
 use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::PI;
+
+/// Pivot for the [`CaProcessMode::SpectralTiltMod`] tilt.
+///
+/// This used to be a hardcoded pole coefficient of `0.12`, which only corresponds to a
+/// 1 kHz pivot at 48 kHz — the pivot drifted with sample rate (2.08 kHz at 96 kHz).
+const TILT_PIVOT_HZ: f32 = 1_000.0;
 
 /// Width of the 1D toroidal cellular automaton ring.
 pub const CA_WIDTH: usize = 64;
@@ -133,7 +140,7 @@ pub struct CellularAutomataProcessor {
 
     // Audio-rate 4-band SVF + tilt state
     bands: [SvfBand; 4],
-    tilt_lp: f32,
+    tilt: Tilt,
 }
 
 impl Default for CellularAutomataProcessor {
@@ -164,8 +171,9 @@ impl CellularAutomataProcessor {
             depth_smoother: ParameterSmoother::new(sr, 10.0, 0.75),
             mix_smoother: ParameterSmoother::new(sr, 10.0, 0.8),
             bands: [SvfBand::default(); 4],
-            tilt_lp: 0.0,
+            tilt: Tilt::new(sr),
         };
+        proc.tilt.set_pivot(TILT_PIVOT_HZ);
         proc.seed_impulse();
         proc
     }
@@ -278,7 +286,7 @@ impl CellularAutomataProcessor {
         self.phase = 0.0;
         self.prev_audio_env = 0.0;
         self.bands = [SvfBand::default(); 4];
-        self.tilt_lp = 0.0;
+        self.tilt.reset();
         self.rng = 0x9E37_79B9_7F4A_7C15;
         self.seed_impulse();
         self.cv_smoother.reset(0.0);
@@ -458,10 +466,9 @@ impl Processor for CellularAutomataProcessor {
                 let left_pop = ((self.bits & 0xFFFF_FFFF).count_ones() as f32) / 32.0;
                 let right_pop = (((self.bits >> 32) & 0xFFFF_FFFF).count_ones() as f32) / 32.0;
                 let tilt = (left_pop - right_pop) * depth;
-                self.tilt_lp = flush_denormal(self.tilt_lp + 0.12 * (x - self.tilt_lp));
-                let hp = x - self.tilt_lp;
+                self.tilt.set_gains(1.0 + tilt, 1.0 - tilt);
                 let amp = 1.0 - depth * 0.35 * (0.5 - 0.5 * cv);
-                (self.tilt_lp * (1.0 + tilt) + hp * (1.0 - tilt)) * amp
+                self.tilt.process(x) * amp
             }
         };
 

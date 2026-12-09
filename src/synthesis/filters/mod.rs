@@ -20,6 +20,7 @@ pub mod dynamic_eq;
 pub mod constant_q_graphic_eq;
 pub mod dynamic_adaptive_filter;
 pub mod morphing_svf_bank;
+pub mod tilt;
 
 pub use allpass::AllpassFilter;
 pub use biquad::{BiquadFilter, BiquadType};
@@ -48,6 +49,7 @@ pub use dynamic_adaptive_filter::{
     AdaptiveFilterMode, AdaptiveModSource, AdaptiveTarget, DynamicAdaptiveFilter,
 };
 pub use morphing_svf_bank::{MorphingSvfBank, SvfBankRouting, MAX_SVF_BANK_BANDS};
+pub use tilt::Tilt;
 
 use crate::synthesis::utils::Processor;
 

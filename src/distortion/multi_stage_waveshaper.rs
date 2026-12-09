@@ -10,7 +10,7 @@
 //! post-oversampling [`DcBlocker`] plus latency-aligned dry blend.
 
 use crate::synthesis::effects::oversampler::{Oversampler, OversamplingFactor};
-use crate::synthesis::filters::DcBlocker;
+use crate::synthesis::filters::{DcBlocker, Tilt};
 use crate::synthesis::math_utils::db_to_linear_approx;
 use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::PI;
@@ -89,11 +89,8 @@ impl Default for StageConfig {
 #[derive(Debug, Clone, Copy)]
 struct TiltBellEq {
     sample_rate: f32,
-    // 1-pole tilt state & gains
-    tilt_lp_state: f32,
-    tilt_g: f32,
-    tilt_low_gain: f32,
-    tilt_high_gain: f32,
+    /// One-pole tilt. The split-and-recombine math lives in `filters::tilt`.
+    tilt: Tilt,
     // TPT SVF bell state & coefficients
     bell_ic1: f32,
     bell_ic2: f32,
@@ -106,10 +103,7 @@ impl TiltBellEq {
     fn new(sample_rate: f32) -> Self {
         let mut eq = Self {
             sample_rate,
-            tilt_lp_state: 0.0,
-            tilt_g: 0.1,
-            tilt_low_gain: 1.0,
-            tilt_high_gain: 1.0,
+            tilt: Tilt::new(sample_rate),
             bell_ic1: 0.0,
             bell_ic2: 0.0,
             bell_g: 0.1,
@@ -122,12 +116,7 @@ impl TiltBellEq {
     }
 
     fn set_tilt(&mut self, tilt_db: f32, pivot_hz: f32) {
-        let db = sanitize(tilt_db, 0.0, -12.0, 12.0);
-        let freq = sanitize(pivot_hz, 1000.0, 100.0, (self.sample_rate * 0.45).max(200.0));
-        let omega = (2.0 * PI * freq / self.sample_rate).min(2.5);
-        self.tilt_g = omega / (1.0 + omega);
-        self.tilt_high_gain = db_to_linear_approx(db * 0.5);
-        self.tilt_low_gain = db_to_linear_approx(-db * 0.5);
+        self.tilt.set_tilt_db(pivot_hz, tilt_db);
     }
 
     fn set_bell(&mut self, freq_hz: f32, q: f32, gain_db: f32) {
@@ -141,20 +130,15 @@ impl TiltBellEq {
     }
 
     fn reset(&mut self) {
-        self.tilt_lp_state = 0.0;
+        self.tilt.reset();
         self.bell_ic1 = 0.0;
         self.bell_ic2 = 0.0;
     }
 
     #[inline(always)]
     fn process(&mut self, x: f32) -> f32 {
-        // 1-pole tilt: split into low + high around pivot
-        self.tilt_lp_state = flush_denormal(
-            self.tilt_lp_state + self.tilt_g * (x - self.tilt_lp_state),
-        );
-        let lp = self.tilt_lp_state;
-        let hp = x - lp;
-        let tilted = lp * self.tilt_low_gain + hp * self.tilt_high_gain;
+        // 1-pole tilt from the shared filter
+        let tilted = self.tilt.process(x);
 
         // TPT SVF peaking bell
         let g = self.bell_g;
