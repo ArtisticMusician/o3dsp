@@ -97,6 +97,17 @@ impl Tilt {
         self.pivot_hz
     }
 
+    /// Returns normalized 1st-order biquad coefficients `(b0, b1, b2, a1, a2)` matching
+    /// [`process`](Self::process) (`a0 = 1`).
+    #[inline]
+    pub fn biquad_coefficients(&self) -> (f32, f32, f32, f32, f32) {
+        let one_minus_g = 1.0 - self.g;
+        let b0 = self.low_gain * self.g + self.high_gain * one_minus_g;
+        let b1 = -self.high_gain * one_minus_g;
+        let a1 = -one_minus_g;
+        (b0, b1, 0.0, a1, 0.0)
+    }
+
     /// Process one sample: one-pole split at the pivot, scale, recombine.
     #[inline(always)]
     pub fn process(&mut self, x: f32) -> f32 {

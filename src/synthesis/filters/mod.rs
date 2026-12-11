@@ -1,16 +1,29 @@
+//! Filter primitives, banks, and multi-band equalisers.
+//!
+//! Where to find the multi-shape filter chain:
+//! - [`FilterChain`] and [`FilterBand`] are defined in [`filter_band`].
+//! - [`FilterShape`] selects the band shape (`Bell`, `LowShelf`, `HighShelf`,
+//!   `LowCut`, `HighCut`, `Notch`, `BandPass`, `TiltShelf`, `FlatTilt`, `AllPass`).
+//! - Analytic frequency response without running audio is computed by
+//!   [`FilterChain::response_at`], [`FilterChain::magnitude_db_at`], and
+//!   [`FilterChain::evaluate_magnitude_db`] (and on individual [`FilterBand`]s).
+
 pub mod allpass;
 pub mod biquad;
 pub mod comb;
 pub mod dc_blocker;
+pub mod filter_band;
 pub mod filter_bank;
 pub mod fir;
 pub mod ladder_filter;
 pub mod ladder_filter_impl;
+pub mod linear_phase;
 pub mod moog_ladder;
 pub mod one_pole;
 pub mod parametric_eq;
 pub mod sallen_key;
 pub mod shelf;
+pub mod spectral_dynamics;
 pub mod linkwitz_riley;
 pub mod formant;
 pub mod state_variable;
@@ -18,6 +31,7 @@ pub mod biquad_bank;
 pub mod diode_ladder;
 pub mod dynamic_eq;
 pub mod constant_q_graphic_eq;
+pub mod curve_fit;
 pub mod dynamic_adaptive_filter;
 pub mod morphing_svf_bank;
 pub mod tilt;
@@ -26,24 +40,40 @@ pub use allpass::AllpassFilter;
 pub use biquad::{BiquadFilter, BiquadType};
 pub use comb::CombFilter;
 pub use dc_blocker::DcBlocker;
+pub use filter_band::{
+    BRICKWALL_POLES, BandDynamics, ChannelPlacement, DetectorTopology, FilterBand, FilterBandError,
+    FilterChain, FilterShape, MAX_BAND_SECTIONS, MAX_LOOKAHEAD_SAMPLES, MAX_SLOPE_DB_PER_OCT,
+    SampleRateChange, SosCoeffs, TriggerRange, TriggerSource,
+};
 pub use filter_bank::{AllpassBank, BankMode, CombBank};
 pub use fir::FirFilter;
 pub use ladder_filter::LadderFilter;
 pub use ladder_filter_impl::LadderFilterProcessor;
+pub use linear_phase::{
+    LinearPhaseError, LinearPhaseFilterChain, LinearPhaseResolution,
+    MAX_DYNAMIC_LINEAR_PHASE_RESOLUTION, design_linear_phase_fir, design_linear_phase_fir_from_chain,
+};
 pub use moog_ladder::MoogLadderFilter;
 pub use one_pole::OnePoleFilter;
 pub use parametric_eq::ParametricEq;
 pub use sallen_key::{SallenKeyFilter, SallenKeyMode};
 pub use shelf::{ShelfFilter, ShelfMode};
+pub use spectral_dynamics::{
+    DEFAULT_SPECTRAL_FFT_SIZE, SpectralDynamicsBand, SpectralDynamicsConfig,
+};
 pub use linkwitz_riley::{LinkwitzRileyCrossover, CrossoverOrder};
 pub use formant::FormantFilter;
 pub use state_variable::{StateVariableFilter, SvfMode};
 pub use biquad_bank::{BiquadBank, GraphicEq};
 pub use diode_ladder::DiodeLadderFilter;
-pub use dynamic_eq::{DynamicEq, DynamicEqBandKind, DynamicEqMode, MAX_DYNAMIC_EQ_BANDS};
+pub use dynamic_eq::{DynamicEq, DynamicEqBandKind, DynamicEqMode};
 pub use constant_q_graphic_eq::{
     ConstantQGraphicEq, GraphicEqLayout, GraphicEqTopology, ISO_10_BAND_FREQS, ISO_31_BAND_FREQS,
     MAX_GRAPHIC_EQ_BANDS,
+};
+pub use curve_fit::{
+    DetectedPeak, FitResult, FittedBand, apply_fitted_bands, detect_spectrum_peak,
+    evaluate_curve_distance, fit_filter_chain, fit_freehand_curve, peak_to_filter,
 };
 pub use dynamic_adaptive_filter::{
     AdaptiveFilterMode, AdaptiveModSource, AdaptiveTarget, DynamicAdaptiveFilter,

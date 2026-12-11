@@ -35,10 +35,27 @@ impl RmsMeter {
         self.running_sum_of_squares = 0.0;
     }
 
+    /// Rebuilds the internal ring buffer for a new sample rate (non-real-time).
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(1.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        self.sample_rate = sr;
+        let max_samples = ((1000.0 * 0.001 * sr).ceil() as usize).max(1);
+        if self.buffer.len() != max_samples {
+            self.buffer.resize(max_samples, 0.0);
+        }
+        self.reset();
+        self.set_window_ms(self.window_ms);
+    }
+
     /// Note: This recalculates the internal buffer and should only be called
     /// at control-rate, not within the audio thread per-sample.
     pub fn set_window_ms(&mut self, ms: f32) {
-        self.window_ms = ms.clamp(1.0, 1000.0);
+        let clean = if ms.is_finite() { ms } else { 300.0 };
+        self.window_ms = clean.clamp(1.0, 1000.0);
         self.window_samples = (self.window_ms * 0.001 * self.sample_rate).ceil() as usize;
         self.window_samples = self.window_samples.min(self.buffer.len());
 
@@ -61,7 +78,8 @@ impl RmsMeter {
 
     #[inline(always)]
     pub fn process_sample(&mut self, sample: f32) {
-        let squared = sample * sample;
+        let s = if sample.is_finite() { sample } else { 0.0 };
+        let squared = s * s;
 
         let read_idx =
             (self.write_idx + self.buffer.len() - self.window_samples) % self.buffer.len();

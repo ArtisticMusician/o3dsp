@@ -102,7 +102,7 @@ impl ShelfFilter {
     ///
     /// `gain_db` maps to `a = 10^(gain_db / 40)`, so the shelf reaches `10^(gain_db / 20)`
     /// at its boosted end and unity at the other.
-    fn coefficients(
+    pub fn coefficients(
         sample_rate: f32,
         cutoff_hz: f32,
         gain_db: f32,
@@ -199,7 +199,12 @@ impl ShelfFilter {
 impl Processor for ShelfFilter {
     #[inline(always)]
     fn process_sample(&mut self, input: f32) -> f32 {
-        self.update_coefficients();
+        if self.freq_smoother.is_smoothing()
+            || self.gain_smoother.is_smoothing()
+            || self.q_smoother.is_smoothing()
+        {
+            self.update_coefficients();
+        }
 
         // Direct form II transposed
         let out = self.b0 * input + self.w1;

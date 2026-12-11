@@ -25,15 +25,32 @@ impl PeakMeter {
         self.peak_linear = 0.0;
     }
 
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sample_rate = if sample_rate.is_finite() {
+            sample_rate.clamp(1.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        self.set_decay_rate(self.decay_rate_db_per_sec);
+    }
+
     pub fn set_decay_rate(&mut self, db_per_sec: f32) {
-        self.decay_rate_db_per_sec = db_per_sec.max(0.0);
+        self.decay_rate_db_per_sec = if db_per_sec.is_finite() {
+            db_per_sec.max(0.0)
+        } else {
+            20.0
+        };
         self.decay_factor =
             10.0_f32.powf(-self.decay_rate_db_per_sec / (20.0 * self.sample_rate));
     }
 
     #[inline(always)]
     pub fn process_sample(&mut self, sample: f32) {
-        let abs_sample = sample.abs();
+        let abs_sample = if sample.is_finite() {
+            sample.abs()
+        } else {
+            0.0
+        };
 
         if abs_sample >= self.peak_linear {
             self.peak_linear = abs_sample;

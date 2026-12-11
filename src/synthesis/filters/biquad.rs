@@ -123,6 +123,28 @@ impl BiquadCoefficients {
             b2: a2 / a0,
         }
     }
+
+    #[inline(always)]
+    pub fn allpass(cutoff: f32, q: f32, sample_rate: f32) -> Self {
+        let omega = TWO_PI * cutoff / sample_rate;
+        let alpha = omega.sin() / (2.0 * q);
+        let cosw = omega.cos();
+
+        let b0 = 1.0 - alpha;
+        let b1 = -2.0 * cosw;
+        let b2 = 1.0 + alpha;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * cosw;
+        let a2 = 1.0 - alpha;
+
+        Self {
+            a0: b0 / a0,
+            a1: b1 / a0,
+            a2: b2 / a0,
+            b1: a1 / a0,
+            b2: a2 / a0,
+        }
+    }
 }
 
 /// High-performance Biquad IIR filter with parameter smoothing.
@@ -144,6 +166,7 @@ pub struct BiquadFilter {
 
     sample_rate: f32,
     pub filter_type: BiquadType,
+    cached_type: BiquadType,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,6 +195,7 @@ impl BiquadFilter {
             gain_smoother: ParameterSmoother::new(sample_rate, 15.0, 0.0),
             sample_rate,
             filter_type,
+            cached_type: filter_type,
         };
         filt.update_coefficients();
         filt
@@ -203,6 +227,7 @@ impl BiquadFilter {
         self.b2 = coefs.a2;
         self.a1 = coefs.b1;
         self.a2 = coefs.b2;
+        self.cached_type = self.filter_type;
     }
 
     pub fn reset(&mut self) {
@@ -211,13 +236,16 @@ impl BiquadFilter {
         self.y1 = 0.0;
         self.y2 = 0.0;
     }
-}
 
-impl Processor for BiquadFilter {
+    /// Processes one sample, unconditionally recomputing coefficients.
     #[inline(always)]
-    fn process_sample(&mut self, sample: f32) -> f32 {
+    pub fn process_sample_uncached(&mut self, sample: f32) -> f32 {
         self.update_coefficients();
+        self.process_with_cached_coeffs(sample)
+    }
 
+    #[inline(always)]
+    fn process_with_cached_coeffs(&mut self, sample: f32) -> f32 {
         let output = self.b0 * sample + self.b1 * self.x1 + self.b2 * self.x2
             - self.a1 * self.y1
             - self.a2 * self.y2;
@@ -230,5 +258,19 @@ impl Processor for BiquadFilter {
         self.y1 = output;
 
         output
+    }
+}
+
+impl Processor for BiquadFilter {
+    #[inline(always)]
+    fn process_sample(&mut self, sample: f32) -> f32 {
+        if self.filter_type != self.cached_type
+            || self.cutoff_smoother.is_smoothing()
+            || self.q_smoother.is_smoothing()
+            || self.gain_smoother.is_smoothing()
+        {
+            self.update_coefficients();
+        }
+        self.process_with_cached_coeffs(sample)
     }
 }

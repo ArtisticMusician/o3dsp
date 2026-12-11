@@ -68,6 +68,6 @@ While `biquad` is purely a math library for calculating filter coefficients, and
 
 **O3DSP** is heavily optimized for **professional plugin development (VST3/CLAP)** where real-time safety, alias-free sound, and parameter smoothing are non-negotiable.
 
-* **Choose O3DSP if:** You are building a VST3 synthesizer or effect plugin using `nih-plug`, you need advanced algorithms (Granular, Mipmapped Wavetables, ZDF Ladders), and you absolutely cannot afford audio dropouts from heap allocations.
+* **Choose O3DSP if:** You are building a VST3 synthesizer or effect plugin using a Rust plugin framework, you need advanced algorithms (Granular, Mipmapped Wavetables, ZDF Ladders), and you absolutely cannot afford audio dropouts from heap allocations.
 * **Choose `fundsp` if:** You are building a standalone app, a procedural audio toy, or a game, and you want to rapidly prototype audio graphs using elegant math operators without worrying about underlying buffer management.
 * **Choose `dasp` or `biquad` if:** You are building a framework from scratch and only need raw, un-opinionated low-level mathematical primitives.

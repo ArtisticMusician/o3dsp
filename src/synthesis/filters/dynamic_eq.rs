@@ -18,9 +18,6 @@ use crate::synthesis::math_utils::linear_to_db_approx;
 use crate::synthesis::utils::ParameterSmoother;
 use std::f32::consts::PI;
 
-/// Maximum number of bands supported by [`DynamicEq`].
-pub const MAX_DYNAMIC_EQ_BANDS: usize = 8;
-
 #[inline(always)]
 fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     if value.is_finite() {
@@ -144,6 +141,12 @@ struct DynamicBand {
     audio_r: TptSvfState,
     det_l: TptSvfState,
     det_r: TptSvfState,
+    cached_sr: f32,
+    g_base: f32,
+    det_k: f32,
+    det_a1: f32,
+    det_a2: f32,
+    det_a3: f32,
 }
 
 impl DynamicBand {
@@ -172,7 +175,14 @@ impl DynamicBand {
             audio_r: TptSvfState::default(),
             det_l: TptSvfState::default(),
             det_r: TptSvfState::default(),
+            cached_sr: 0.0,
+            g_base: 0.0,
+            det_k: 1.0,
+            det_a1: 0.0,
+            det_a2: 0.0,
+            det_a3: 0.0,
         };
+        band.update_detector_coeffs(sample_rate, freq, 1.0);
         band.set_knee_db(6.0);
         band.set_attack_ms(sample_rate, 10.0);
         band.set_release_ms(sample_rate, 100.0);
@@ -229,6 +239,21 @@ impl DynamicBand {
     }
 
     #[inline]
+    fn update_detector_coeffs(&mut self, sample_rate: f32, freq_hz: f32, q: f32) {
+        let g_base = (PI * freq_hz / sample_rate).tan();
+        let det_k = 1.0 / q;
+        let det_a1 = 1.0 / (1.0 + g_base * (g_base + det_k));
+        let det_a2 = g_base * det_a1;
+        let det_a3 = g_base * det_a2;
+        self.cached_sr = sample_rate;
+        self.g_base = g_base;
+        self.det_k = det_k;
+        self.det_a1 = det_a1;
+        self.det_a2 = det_a2;
+        self.det_a3 = det_a3;
+    }
+
+    #[inline]
     fn process_stereo(
         &mut self,
         sample_rate: f32,
@@ -241,17 +266,22 @@ impl DynamicBand {
             return (main_l, main_r);
         }
 
+        let need_det_update = sample_rate != self.cached_sr
+            || self.freq_smoother.is_smoothing()
+            || self.q_smoother.is_smoothing();
         let freq_hz = self.freq_smoother.process_sample();
         let q = self.q_smoother.process_sample();
         let static_gain_db = self.static_gain_smoother.process_sample();
 
-        let g_base = (PI * freq_hz / sample_rate).tan();
+        if need_det_update {
+            self.update_detector_coeffs(sample_rate, freq_hz, q);
+        }
 
-        // 1. Detector SVF (unity gain at band focus)
-        let det_k = 1.0 / q;
-        let det_a1 = 1.0 / (1.0 + g_base * (g_base + det_k));
-        let det_a2 = g_base * det_a1;
-        let det_a3 = g_base * det_a2;
+        let g_base = self.g_base;
+        let det_k = self.det_k;
+        let det_a1 = self.det_a1;
+        let det_a2 = self.det_a2;
+        let det_a3 = self.det_a3;
         let dl = self
             .det_l
             .process_detector(key_l, det_a1, det_a2, det_a3, det_k, self.kind);
@@ -347,12 +377,12 @@ impl DynamicBand {
     }
 }
 
-/// Real-time, zero-allocation stereo Dynamic EQ (up to 8 bands).
+/// Real-time, zero-allocation stereo Dynamic EQ with runtime-configured band capacity.
 #[derive(Debug, Clone)]
 pub struct DynamicEq {
     sample_rate: f32,
     band_count: usize,
-    bands: [DynamicBand; MAX_DYNAMIC_EQ_BANDS],
+    bands: Vec<DynamicBand>,
 }
 
 impl Default for DynamicEq {
@@ -362,14 +392,21 @@ impl Default for DynamicEq {
 }
 
 impl DynamicEq {
-    /// Create a new Dynamic EQ with `band_count` (`1..=8`) pre-allocated bands.
+    /// Create a new Dynamic EQ with `band_count` (`>= 1`) pre-allocated bands.
     pub fn new(sample_rate: f32, band_count: usize) -> Self {
         let sr = sanitize(sample_rate, 48_000.0, 1.0, 768_000.0);
-        let count = band_count.clamp(1, MAX_DYNAMIC_EQ_BANDS);
+        let count = band_count.max(1);
         let default_freqs = [80.0, 250.0, 800.0, 2_000.0, 4_500.0, 8_000.0, 12_000.0, 16_000.0];
-        let mut bands = [DynamicBand::new(sr, 1_000.0, DynamicEqBandKind::Bell); MAX_DYNAMIC_EQ_BANDS];
+        let mut bands = Vec::with_capacity(count);
+        let hi_freq = (sr * 0.45).max(40.0);
 
-        for (i, band) in bands.iter_mut().enumerate() {
+        for i in 0..count {
+            let freq = if i < default_freqs.len() {
+                default_freqs[i]
+            } else {
+                let t = i as f32 / (count - 1).max(1) as f32;
+                20.0 * (hi_freq / 20.0).powf(t)
+            };
             let kind = if i == 0 && count > 1 {
                 DynamicEqBandKind::LowShelf
             } else if i == count - 1 && count > 2 {
@@ -377,7 +414,7 @@ impl DynamicEq {
             } else {
                 DynamicEqBandKind::Bell
             };
-            *band = DynamicBand::new(sr, default_freqs[i], kind);
+            bands.push(DynamicBand::new(sr, freq, kind));
         }
 
         Self {

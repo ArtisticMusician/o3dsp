@@ -6,8 +6,57 @@
 //!   window and smoothly compensates wet output gain to match dry perceived loudness
 //!   (with noise-floor gating and min/max dB clamps).
 
+use std::f32::consts::PI;
+
 use crate::synthesis::math_utils::{db_to_linear_approx, linear_to_db_approx};
 use crate::synthesis::utils::{ParameterSmoother, Processor};
+
+#[derive(Debug, Clone, Copy, Default)]
+struct KWeightCoefs {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+}
+
+impl KWeightCoefs {
+    fn high_shelf(f0: f32, gain_db: f32, q: f32, sr: f32) -> Self {
+        let k = (PI * f0 / sr).tan();
+        let vh = 10.0_f32.powf(gain_db / 20.0);
+        let vb = vh.powf(0.499_666_77);
+        let a0 = 1.0 + k / q + k * k;
+        Self {
+            b0: (vh + vb * k / q + k * k) / a0,
+            b1: 2.0 * (k * k - vh) / a0,
+            b2: (vh - vb * k / q + k * k) / a0,
+            a1: 2.0 * (k * k - 1.0) / a0,
+            a2: (1.0 - k / q + k * k) / a0,
+        }
+    }
+
+    fn high_pass(f0: f32, q: f32, sr: f32) -> Self {
+        let k = (PI * f0 / sr).tan();
+        let a0 = 1.0 + k / q + k * k;
+        Self {
+            b0: 1.0 / a0,
+            b1: -2.0 / a0,
+            b2: 1.0 / a0,
+            a1: 2.0 * (k * k - 1.0) / a0,
+            a2: (1.0 - k / q + k * k) / a0,
+        }
+    }
+
+    #[inline(always)]
+    fn process(self, state: &mut [f32; 2], input: f32) -> f32 {
+        let out = self.b0 * input + state[0];
+        let s0 = self.b1 * input - self.a1 * out + state[1];
+        let s1 = self.b2 * input - self.a2 * out;
+        state[0] = if s0.is_finite() && s0.abs() > 1e-24 { s0 } else { 0.0 };
+        state[1] = if s1.is_finite() && s1.abs() > 1e-24 { s1 } else { 0.0 };
+        out
+    }
+}
 
 #[inline(always)]
 fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
@@ -154,13 +203,23 @@ impl Processor for GainStage {
 pub struct AutoGainCompensator {
     sample_rate: f32,
     enabled: bool,
+    k_weighted: bool,
     min_gain_db: f32,
     max_gain_db: f32,
     gate_power: f32,
+    window_ms: f32,
+    response_ms: f32,
     rms_coef: f32,
     dry_power: f32,
     wet_power: f32,
+    out_power: f32,
     comp_gain: ParameterSmoother,
+    kw_shelf: KWeightCoefs,
+    kw_hp: KWeightCoefs,
+    kw_dry_shelf: [[f32; 2]; 2],
+    kw_dry_hp: [[f32; 2]; 2],
+    kw_wet_shelf: [[f32; 2]; 2],
+    kw_wet_hp: [[f32; 2]; 2],
 }
 
 impl Default for AutoGainCompensator {
@@ -177,14 +236,75 @@ impl AutoGainCompensator {
         Self {
             sample_rate: sr,
             enabled: true,
+            k_weighted: false,
             min_gain_db: -24.0,
             max_gain_db: 24.0,
             gate_power: gate_lin * gate_lin,
+            window_ms: 150.0,
+            response_ms: 80.0,
             rms_coef: (-1.0 / (0.150 * sr)).exp(),
             dry_power: 0.0,
             wet_power: 0.0,
+            out_power: 0.0,
             comp_gain: ParameterSmoother::new(sr, 80.0, 1.0),
+            kw_shelf: KWeightCoefs::high_shelf(1_681.974_5, 3.999_84, 0.707_175_2, sr.max(8_000.0)),
+            kw_hp: KWeightCoefs::high_pass(38.135_47, 0.500_327, sr.max(8_000.0)),
+            kw_dry_shelf: [[0.0; 2]; 2],
+            kw_dry_hp: [[0.0; 2]; 2],
+            kw_wet_shelf: [[0.0; 2]; 2],
+            kw_wet_hp: [[0.0; 2]; 2],
         }
+    }
+
+    /// Create an ITU-R BS.1770 K-weighted loudness-matching auto-gain compensator.
+    pub fn new_k_weighted(sample_rate: f32) -> Self {
+        let mut inst = Self::new(sample_rate);
+        inst.k_weighted = true;
+        inst.set_window_ms(150.0);
+        inst.set_response_ms(50.0);
+        inst.set_gate_db(-60.0);
+        inst
+    }
+
+    /// Enable or disable BS.1770 K-weighting on the input/output loudness detectors.
+    pub fn set_k_weighting(&mut self, enabled: bool) {
+        self.k_weighted = enabled;
+    }
+
+    /// Whether BS.1770 K-weighting is active.
+    #[inline(always)]
+    pub fn is_k_weighted(&self) -> bool {
+        self.k_weighted
+    }
+
+    /// Update sample rate in place, recalibrating K-weighting filters and time constants.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        let sr = sanitize(sample_rate, 48_000.0, 1.0, 768_000.0);
+        self.sample_rate = sr;
+        let kw_sr = sr.max(8_000.0);
+        self.kw_shelf = KWeightCoefs::high_shelf(1_681.974_5, 3.999_84, 0.707_175_2, kw_sr);
+        self.kw_hp = KWeightCoefs::high_pass(38.135_47, 0.500_327, kw_sr);
+        self.set_window_ms(self.window_ms);
+        self.set_response_ms(self.response_ms);
+        self.reset();
+    }
+
+    /// Measured input loudness in LUFS (when K-weighted) or dBFS.
+    pub fn input_loudness_lufs(&self) -> f32 {
+        if self.dry_power <= 1e-12 {
+            return -144.0;
+        }
+        let offset = if self.k_weighted { -0.691 } else { 0.0 };
+        (offset + linear_to_db_approx(self.dry_power.sqrt())).max(-144.0)
+    }
+
+    /// Estimated compensated output loudness in LUFS (when K-weighted) or dBFS.
+    pub fn output_loudness_lufs(&self) -> f32 {
+        if self.out_power <= 1e-12 {
+            return -144.0;
+        }
+        let offset = if self.k_weighted { -0.691 } else { 0.0 };
+        (offset + linear_to_db_approx(self.out_power.sqrt())).max(-144.0)
     }
 
     /// Configured sample rate in Hz.
@@ -223,20 +343,28 @@ impl AutoGainCompensator {
 
     /// Set RMS averaging window in milliseconds (`5.0..=2000.0`).
     pub fn set_window_ms(&mut self, ms: f32) {
-        let t = (sanitize(ms, 150.0, 5.0, 2_000.0) * 0.001).max(1e-4);
+        let clamped = sanitize(ms, 150.0, 5.0, 2_000.0);
+        self.window_ms = clamped;
+        let t = (clamped * 0.001).max(1e-4);
         self.rms_coef = (-1.0 / (t * self.sample_rate)).exp();
     }
 
     /// Set gain adjustment smoothing time in milliseconds (`1.0..=1000.0`).
     pub fn set_response_ms(&mut self, ms: f32) {
-        self.comp_gain
-            .set_time(self.sample_rate, sanitize(ms, 80.0, 1.0, 1_000.0));
+        let clamped = sanitize(ms, 80.0, 1.0, 1_000.0);
+        self.response_ms = clamped;
+        self.comp_gain.set_time(self.sample_rate, clamped);
     }
 
     /// Reset RMS integrators and return compensation gain to `0 dB` (`1.0`).
     pub fn reset(&mut self) {
         self.dry_power = 0.0;
         self.wet_power = 0.0;
+        self.out_power = 0.0;
+        self.kw_dry_shelf = [[0.0; 2]; 2];
+        self.kw_dry_hp = [[0.0; 2]; 2];
+        self.kw_wet_shelf = [[0.0; 2]; 2];
+        self.kw_wet_hp = [[0.0; 2]; 2];
         self.comp_gain.reset(1.0);
     }
 
@@ -252,7 +380,9 @@ impl AutoGainCompensator {
             self.comp_gain.set_target(db_to_linear_approx(db));
         }
 
-        self.comp_gain.process_sample()
+        let g = self.comp_gain.process_sample();
+        self.out_power = c * self.out_power + (1.0 - c) * (wet_p * g * g);
+        g
     }
 
     /// Compensate a mono `(dry, wet)` pair, returning compensated `wet`.
@@ -260,7 +390,16 @@ impl AutoGainCompensator {
     pub fn process_pair(&mut self, dry: f32, wet: f32) -> f32 {
         let d = if dry.is_finite() { dry } else { 0.0 };
         let w = if wet.is_finite() { wet } else { 0.0 };
-        let gain = self.update_target(d * d, w * w);
+        let (kd, kw) = if self.k_weighted {
+            let ds = self.kw_shelf.process(&mut self.kw_dry_shelf[0], d);
+            let dh = self.kw_hp.process(&mut self.kw_dry_hp[0], ds);
+            let ws = self.kw_shelf.process(&mut self.kw_wet_shelf[0], w);
+            let wh = self.kw_hp.process(&mut self.kw_wet_hp[0], ws);
+            (dh, wh)
+        } else {
+            (d, w)
+        };
+        let gain = self.update_target(kd * kd, kw * kw);
         w * gain
     }
 
@@ -277,10 +416,49 @@ impl AutoGainCompensator {
         let dr = if dry_right.is_finite() { dry_right } else { 0.0 };
         let wl = if wet_left.is_finite() { wet_left } else { 0.0 };
         let wr = if wet_right.is_finite() { wet_right } else { 0.0 };
-        let dp = 0.5 * (dl * dl + dr * dr);
-        let wp = 0.5 * (wl * wl + wr * wr);
+        let (dp, wp) = if self.k_weighted {
+            let kdl = self.kw_hp.process(
+                &mut self.kw_dry_hp[0],
+                self.kw_shelf.process(&mut self.kw_dry_shelf[0], dl),
+            );
+            let kdr = self.kw_hp.process(
+                &mut self.kw_dry_hp[1],
+                self.kw_shelf.process(&mut self.kw_dry_shelf[1], dr),
+            );
+            let kwl = self.kw_hp.process(
+                &mut self.kw_wet_hp[0],
+                self.kw_shelf.process(&mut self.kw_wet_shelf[0], wl),
+            );
+            let kwr = self.kw_hp.process(
+                &mut self.kw_wet_hp[1],
+                self.kw_shelf.process(&mut self.kw_wet_shelf[1], wr),
+            );
+            (kdl * kdl + kdr * kdr, kwl * kwl + kwr * kwr)
+        } else {
+            (0.5 * (dl * dl + dr * dr), 0.5 * (wl * wl + wr * wr))
+        };
         let gain = self.update_target(dp, wp);
         (wl * gain, wr * gain)
+    }
+
+    /// Compensate a stereo block in place (`wet_l`/`wet_r` scaled to match `dry_l`/`dry_r`).
+    pub fn process_block_stereo(
+        &mut self,
+        dry_l: &[f32],
+        dry_r: &[f32],
+        wet_l: &mut [f32],
+        wet_r: &mut [f32],
+    ) {
+        for (((&dl, &dr), wl), wr) in dry_l
+            .iter()
+            .zip(dry_r.iter())
+            .zip(wet_l.iter_mut())
+            .zip(wet_r.iter_mut())
+        {
+            let (ol, or) = self.process_pair_stereo(dl, dr, *wl, *wr);
+            *wl = ol;
+            *wr = or;
+        }
     }
 
     /// Wrap a mono closure `f(input) -> wet` and return loudness-matched output.
