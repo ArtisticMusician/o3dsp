@@ -29,6 +29,7 @@ pub mod spectral_dynamics;
 pub mod linkwitz_riley;
 pub mod formant;
 pub mod state_variable;
+pub mod surround;
 pub mod biquad_bank;
 pub mod diode_ladder;
 pub mod dynamic_eq;
@@ -70,6 +71,7 @@ pub use spectral_dynamics::{
 pub use linkwitz_riley::{LinkwitzRileyCrossover, CrossoverOrder};
 pub use formant::FormantFilter;
 pub use state_variable::{StateVariableFilter, SvfMode};
+pub use surround::{MAX_SURROUND_CHANNELS, SpeakerLayout, SpeakerMask, SurroundFilterProcessor};
 pub use biquad_bank::{BiquadBank, GraphicEq};
 pub use diode_ladder::DiodeLadderFilter;
 pub use dynamic_eq::{DynamicEq, DynamicEqBandKind, DynamicEqMode};
