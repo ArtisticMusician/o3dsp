@@ -206,6 +206,7 @@ pub struct BandDynamics {
     pub rms_window_ms: f32,
     pub lookahead_ms: f32,
     pub trigger_range: TriggerRange,
+    pub auto_threshold: bool,
 }
 
 impl Default for BandDynamics {
@@ -225,6 +226,7 @@ impl Default for BandDynamics {
             rms_window_ms: 10.0,
             lookahead_ms: 0.0,
             trigger_range: TriggerRange::Band,
+            auto_threshold: false,
         }
     }
 }
@@ -1274,8 +1276,11 @@ pub struct FilterBand {
     q: f32,
     slope_db_per_oct: f32,
     brickwall: bool,
+    gain_q_interaction: bool,
     placement: ChannelPlacement,
     dynamics: BandDynamics,
+    auto_thr_db: f32,
+    auto_thr_coef: f32,
     sections: [SosCoeffs; MAX_BAND_SECTIONS],
     active_sections: usize,
     state_l: [SosState; MAX_BAND_SECTIONS],
@@ -1355,8 +1360,11 @@ impl FilterBand {
             q: std::f32::consts::FRAC_1_SQRT_2,
             slope_db_per_oct: 12.0,
             brickwall: false,
+            gain_q_interaction: false,
             placement: ChannelPlacement::Stereo,
             dynamics: BandDynamics::default(),
+            auto_thr_db: -24.0,
+            auto_thr_coef: (-1.0 / (0.8 * sr)).exp(),
             sections: [SosCoeffs::IDENTITY; MAX_BAND_SECTIONS],
             active_sections: 1,
             state_l: [SosState::default(); MAX_BAND_SECTIONS],
@@ -1647,6 +1655,18 @@ impl FilterBand {
     }
 
     #[inline]
+    pub fn gain_q_interaction(&self) -> bool {
+        self.gain_q_interaction
+    }
+
+    pub fn set_gain_q_interaction(&mut self, enabled: bool) {
+        if self.gain_q_interaction != enabled {
+            self.gain_q_interaction = enabled;
+            self.update_coefficients();
+        }
+    }
+
+    #[inline]
     pub fn dynamics(&self) -> &BandDynamics {
         &self.dynamics
     }
@@ -1867,11 +1887,16 @@ impl FilterBand {
 
     #[inline]
     fn current_params(&self) -> BandParams {
+        let eff_q = if self.gain_q_interaction && self.shape == FilterShape::Bell {
+            (self.q * (1.0 + 0.045 * self.gain_db.abs())).clamp(0.025, 40.0)
+        } else {
+            self.q
+        };
         BandParams {
             shape: self.shape,
             frequency_hz: self.frequency_hz,
             gain_db: self.gain_db,
-            q: self.q,
+            q: eff_q,
             slope_db_per_oct: self.slope_db_per_oct,
             brickwall: self.brickwall,
         }
@@ -2221,21 +2246,35 @@ impl FilterBand {
     }
 
     #[inline(always)]
-    fn compute_target_dyn_db(&self, level_db: f32) -> f32 {
+    fn effective_threshold_db(&mut self, level_db: f32) -> f32 {
+        if self.dynamics.auto_threshold {
+            if level_db.is_finite() && level_db > -120.0 {
+                self.auto_thr_db =
+                    self.auto_thr_coef * self.auto_thr_db + (1.0 - self.auto_thr_coef) * level_db;
+            }
+            (self.auto_thr_db - 4.0).clamp(-90.0, 24.0)
+        } else {
+            self.dynamics.threshold_db
+        }
+    }
+
+    #[inline(always)]
+    fn compute_target_dyn_db(&mut self, level_db: f32) -> f32 {
+        let thr_db = self.effective_threshold_db(level_db);
         match self.dynamics.mode {
             DynamicEqMode::Compress => {
                 let slope = 1.0 - 1.0 / self.dynamics.ratio.max(1.0);
-                let over = level_db - self.dynamics.threshold_db;
+                let over = level_db - thr_db;
                 -(self.soft_delta(over) * slope).min(self.dynamics.range_db)
             }
             DynamicEqMode::Expand => {
                 let slope = (self.dynamics.ratio - 1.0).clamp(0.0, 4.0);
-                let over = level_db - self.dynamics.threshold_db;
+                let over = level_db - thr_db;
                 (self.soft_delta(over) * slope).min(self.dynamics.range_db)
             }
             DynamicEqMode::UpwardCompress => {
                 let slope = 1.0 - 1.0 / self.dynamics.ratio.max(1.0);
-                let below = self.dynamics.threshold_db - level_db;
+                let below = thr_db - level_db;
                 let raw = (self.soft_delta(below) * slope).min(self.dynamics.range_db);
                 let floor_range = 12.0;
                 let taper = if level_db >= self.dynamics.floor_db {
@@ -2249,7 +2288,7 @@ impl FilterBand {
             }
             DynamicEqMode::DownwardExpand => {
                 let slope = (self.dynamics.ratio - 1.0).clamp(0.0, 4.0);
-                let below = self.dynamics.threshold_db - level_db;
+                let below = thr_db - level_db;
                 -(self.soft_delta(below) * slope).min(self.dynamics.range_db)
             }
         }
@@ -2994,6 +3033,13 @@ impl FilterChain {
         self.delay_buf_r[idx] = right;
         self.delay_write = if idx + 1 >= n { 0 } else { idx + 1 };
         (out_l, out_r)
+    }
+
+    /// Sets Gain-Q interaction across all bands.
+    pub fn set_gain_q_interaction(&mut self, enabled: bool) {
+        for b in &mut self.bands {
+            b.set_gain_q_interaction(enabled);
+        }
     }
 
     /// Returns `true` if any band is soloed.

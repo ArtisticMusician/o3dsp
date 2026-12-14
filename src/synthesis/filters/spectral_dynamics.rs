@@ -484,6 +484,7 @@ pub struct SpectralBandConfig {
     pub tilt_db_per_oct: f32,
     pub trigger_source: TriggerSource,
     pub trigger_range: TriggerRange,
+    pub auto_threshold: bool,
 }
 
 impl Default for SpectralBandConfig {
@@ -505,6 +506,7 @@ impl Default for SpectralBandConfig {
             tilt_db_per_oct: 3.0,
             trigger_source: TriggerSource::Main,
             trigger_range: TriggerRange::Band,
+            auto_threshold: false,
         }
     }
 }
@@ -539,23 +541,23 @@ fn soft_knee_over(over: f32, knee_db: f32) -> f32 {
 }
 
 #[inline(always)]
-fn compute_dynamic_delta_db(cfg: &SpectralBandConfig, level_db: f32) -> f32 {
+fn compute_dynamic_delta_db(cfg: &SpectralBandConfig, level_db: f32, thr_override_db: f32) -> f32 {
     match cfg.mode {
         DynamicEqMode::Compress => {
             let slope = 1.0 - 1.0 / cfg.ratio.max(1.0);
-            -(soft_knee_over(level_db - cfg.threshold_db, cfg.knee_db) * slope).min(cfg.range_db)
+            -(soft_knee_over(level_db - thr_override_db, cfg.knee_db) * slope).min(cfg.range_db)
         }
         DynamicEqMode::Expand => {
             let slope = (cfg.ratio - 1.0).clamp(0.0, 4.0);
-            (soft_knee_over(level_db - cfg.threshold_db, cfg.knee_db) * slope).min(cfg.range_db)
+            (soft_knee_over(level_db - thr_override_db, cfg.knee_db) * slope).min(cfg.range_db)
         }
         DynamicEqMode::UpwardCompress => {
             let slope = 1.0 - 1.0 / cfg.ratio.max(1.0);
-            (soft_knee_over(cfg.threshold_db - level_db, cfg.knee_db) * slope).min(cfg.range_db)
+            (soft_knee_over(thr_override_db - level_db, cfg.knee_db) * slope).min(cfg.range_db)
         }
         DynamicEqMode::DownwardExpand => {
             let slope = (cfg.ratio - 1.0).clamp(0.0, 4.0);
-            -(soft_knee_over(cfg.threshold_db - level_db, cfg.knee_db) * slope).min(cfg.range_db)
+            -(soft_knee_over(thr_override_db - level_db, cfg.knee_db) * slope).min(cfg.range_db)
         }
     }
 }
@@ -594,6 +596,7 @@ pub struct SpectralDynamicsBank {
     band_gr_l_db: Vec<f32>,
     band_gr_r_db: Vec<f32>,
     band_det_db: Vec<f32>,
+    auto_thr_db: Vec<f32>,
     attack_coefs: Vec<f32>,
     release_coefs: Vec<f32>,
     active_count: usize,
@@ -649,6 +652,7 @@ impl SpectralDynamicsBank {
             band_gr_l_db: vec![0.0; count],
             band_gr_r_db: vec![0.0; count],
             band_det_db: vec![-144.0; count],
+            auto_thr_db: vec![-24.0; count],
             attack_coefs: vec![0.0; count],
             release_coefs: vec![0.0; count],
             active_count: 0,
@@ -740,6 +744,7 @@ impl SpectralDynamicsBank {
         self.band_gr_l_db.fill(0.0);
         self.band_gr_r_db.fill(0.0);
         self.band_det_db.fill(-144.0);
+        self.auto_thr_db.fill(-24.0);
     }
 
     /// Updates a single band's configuration without allocating.
@@ -987,6 +992,11 @@ impl SpectralDynamicsBank {
             let mut max_gr_l = 0.0_f32;
             let mut max_gr_r = 0.0_f32;
             let mut max_det = -144.0_f32;
+            let eff_thr = if cfg.auto_threshold {
+                (self.auto_thr_db[b] - 4.0).clamp(-90.0, 24.0)
+            } else {
+                cfg.threshold_db
+            };
 
             for k in 0..bins {
                 let mask = self.masks[start + k];
@@ -1012,7 +1022,7 @@ impl SpectralDynamicsBank {
                     if det_db > max_det {
                         max_det = det_db;
                     }
-                    let target = compute_dynamic_delta_db(&cfg, det_db) * mask;
+                    let target = compute_dynamic_delta_db(&cfg, det_db, eff_thr) * mask;
                     let cur = self.env_l_db[start + k];
                     let coef = if target.abs() > cur.abs() { atk } else { rel };
                     gl_db = coef * cur + (1.0 - coef) * target;
@@ -1030,7 +1040,7 @@ impl SpectralDynamicsBank {
                     if det_db > max_det {
                         max_det = det_db;
                     }
-                    let target = compute_dynamic_delta_db(&cfg, det_db) * mask;
+                    let target = compute_dynamic_delta_db(&cfg, det_db, eff_thr) * mask;
                     let cur = self.env_r_db[start + k];
                     let coef = if target.abs() > cur.abs() { atk } else { rel };
                     gr_db = coef * cur + (1.0 - coef) * target;
@@ -1075,6 +1085,9 @@ impl SpectralDynamicsBank {
                 max_gr_l
             };
             self.band_det_db[b] = max_det;
+            if cfg.auto_threshold && max_det > -120.0 {
+                self.auto_thr_db[b] = 0.96 * self.auto_thr_db[b] + 0.04 * max_det;
+            }
         }
 
         // Apply real symmetric gains (preserves exact linear phase!)

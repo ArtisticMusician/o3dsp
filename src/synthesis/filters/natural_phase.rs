@@ -343,6 +343,10 @@ impl NaturalPhaseFilterChain {
         self.chain.has_audition()
     }
 
+    pub fn set_gain_q_interaction(&mut self, enabled: bool) {
+        self.chain.set_gain_q_interaction(enabled);
+    }
+
     /// Processes one stereo sample pair (zero-alloc).
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
@@ -888,5 +892,44 @@ mod tests {
         }
         let np_db_diff = 10.0 * (np_rms_3k / np_rms_250.max(1e-18)).log10();
         assert!(np_db_diff > 15.0, "NaturalPhase Audition diff={np_db_diff}");
+    }
+
+    #[test]
+    fn gain_q_interaction_and_auto_threshold_work() {
+        let sr = 48_000.0_f32;
+        let mut band = FilterBand::new(sr);
+        band.configure(FilterShape::Bell, 1_000.0, 12.0, 1.0);
+        let off_skirt = band.magnitude_db_at(2_000.0);
+        band.set_gain_q_interaction(true);
+        let on_skirt = band.magnitude_db_at(2_000.0);
+        assert!(
+            on_skirt < off_skirt - 0.5,
+            "Gain-Q should narrow Bell at +12dB: off={off_skirt}, on={on_skirt}"
+        );
+
+        let mut dyn_band = FilterBand::new(sr);
+        dyn_band.configure(FilterShape::Bell, 1_000.0, 0.0, 1.0);
+        let _ = dyn_band.set_dynamics(BandDynamics {
+            enabled: true,
+            mode: DynamicEqMode::Compress,
+            threshold_db: 0.0, // ignored when auto_threshold = true
+            ratio: 6.0,
+            range_db: 12.0,
+            knee_db: 2.0,
+            attack_ms: 2.0,
+            release_ms: 40.0,
+            auto_threshold: true,
+            ..BandDynamics::default()
+        });
+        dyn_band.snap_ramp();
+        for i in 0..48_000 {
+            let s = (0.03 * (TAU * 1_000.0 * i as f64 / sr as f64).sin()) as f32;
+            let _ = dyn_band.process_stereo(s, s);
+        }
+        assert!(
+            dyn_band.gain_reduction_db() < -1.0,
+            "Auto threshold should engage on -30 dBFS input: gr={}",
+            dyn_band.gain_reduction_db()
+        );
     }
 }
