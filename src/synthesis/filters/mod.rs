@@ -32,6 +32,7 @@ pub mod state_variable;
 pub mod biquad_bank;
 pub mod diode_ladder;
 pub mod dynamic_eq;
+pub mod eq_match;
 pub mod constant_q_graphic_eq;
 pub mod curve_fit;
 pub mod dynamic_adaptive_filter;
@@ -72,6 +73,9 @@ pub use state_variable::{StateVariableFilter, SvfMode};
 pub use biquad_bank::{BiquadBank, GraphicEq};
 pub use diode_ladder::DiodeLadderFilter;
 pub use dynamic_eq::{DynamicEq, DynamicEqBandKind, DynamicEqMode};
+pub use eq_match::{
+    EqMatchResult, SpectrumAccumulator, analyze_audio_buffer_spectrum, compute_eq_match,
+};
 pub use constant_q_graphic_eq::{
     ConstantQGraphicEq, GraphicEqLayout, GraphicEqTopology, ISO_10_BAND_FREQS, ISO_31_BAND_FREQS,
     MAX_GRAPHIC_EQ_BANDS,
