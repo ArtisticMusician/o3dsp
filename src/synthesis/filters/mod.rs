@@ -19,6 +19,7 @@ pub mod ladder_filter;
 pub mod ladder_filter_impl;
 pub mod linear_phase;
 pub mod moog_ladder;
+pub mod natural_phase;
 pub mod one_pole;
 pub mod parametric_eq;
 pub mod sallen_key;
@@ -54,6 +55,7 @@ pub use linear_phase::{
     MAX_DYNAMIC_LINEAR_PHASE_RESOLUTION, design_linear_phase_fir, design_linear_phase_fir_from_chain,
 };
 pub use moog_ladder::MoogLadderFilter;
+pub use natural_phase::{NaturalPhaseFilterChain, ProcessingMode};
 pub use one_pole::OnePoleFilter;
 pub use parametric_eq::ParametricEq;
 pub use sallen_key::{SallenKeyFilter, SallenKeyMode};

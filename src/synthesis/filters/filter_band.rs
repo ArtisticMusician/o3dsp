@@ -9,7 +9,7 @@ use std::f64::consts::{LN_2, PI, TAU};
 
 use crate::synthesis::filters::biquad::BiquadCoefficients;
 use crate::synthesis::filters::dynamic_eq::DynamicEqMode;
-use crate::synthesis::filters::shelf::{ShelfFilter, ShelfMode};
+use crate::synthesis::filters::shelf::ShelfMode;
 use crate::synthesis::filters::tilt::Tilt;
 use crate::synthesis::math_utils::linear_to_db_approx;
 use crate::synthesis::utils::Processor;
@@ -487,24 +487,134 @@ fn first_order_shelf(mode: ShelfMode, f0: f32, gain_db: f32, sr: f32) -> SosCoef
     }
 }
 
-/// Second-order Butterworth cut section computed in `f64` for stability at
-/// high pole counts and low cutoff frequencies.
+/// Second-order Butterworth / resonant cut section computed in `f64` for stability at
+/// high pole counts, oversampled rates, and low cutoff frequencies.
 fn biquad_cut_f64(is_low_cut: bool, f0: f64, q: f64, sr: f64) -> SosCoeffs {
     let omega = TAU * f0 / sr.max(1.0);
     let alpha = omega.sin() / (2.0 * q.max(0.025));
     let cosw = omega.cos();
+    let half_s = (0.5 * omega).sin();
+    let half_c = (0.5 * omega).cos();
+    let one_minus_cosw = 2.0 * half_s * half_s;
+    let one_plus_cosw = 2.0 * half_c * half_c;
     let a0 = 1.0 + alpha;
     let (b0, b1, b2) = if is_low_cut {
-        let b = (1.0 + cosw) * 0.5;
-        (b, -(1.0 + cosw), b)
+        let b = one_plus_cosw * 0.5;
+        (b, -one_plus_cosw, b)
     } else {
-        let b = (1.0 - cosw) * 0.5;
-        (b, 1.0 - cosw, b)
+        let b = one_minus_cosw * 0.5;
+        (b, one_minus_cosw, b)
     };
     SosCoeffs {
         b0: b0 / a0,
         b1: b1 / a0,
         b2: b2 / a0,
+        a1: (-2.0 * cosw) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+/// Second-order peaking bell section computed in `f64`.
+fn biquad_peaking_f64(f0: f64, q: f64, gain_db: f64, sr: f64) -> SosCoeffs {
+    let omega = TAU * f0 / sr.max(1.0);
+    let alpha = omega.sin() / (2.0 * q.max(0.025));
+    let cosw = omega.cos();
+    let a = 10.0_f64.powf(gain_db / 40.0);
+
+    let b0 = 1.0 + alpha * a;
+    let b1 = -2.0 * cosw;
+    let b2 = 1.0 - alpha * a;
+    let a0 = 1.0 + alpha / a;
+    let a1 = -2.0 * cosw;
+    let a2 = 1.0 - alpha / a;
+
+    SosCoeffs {
+        b0: b0 / a0,
+        b1: b1 / a0,
+        b2: b2 / a0,
+        a1: a1 / a0,
+        a2: a2 / a0,
+    }
+}
+
+/// Second-order shelf section computed in `f64` (matching `ShelfFilter::coefficients`).
+fn biquad_shelf_f64(mode: ShelfMode, f0: f64, gain_db: f64, q: f64, sr: f64) -> SosCoeffs {
+    let omega = TAU * f0.clamp(10.0, sr * 0.45) / sr.max(1.0);
+    let sinw = omega.sin();
+    let cosw = omega.cos();
+    let a = 10.0_f64.powf(gain_db / 40.0);
+    let sqrt_a = a.sqrt();
+    let alpha = sinw / (2.0 * q.clamp(0.1, 10.0));
+    let two_sqrt_a_alpha = 2.0 * sqrt_a * alpha;
+
+    let (b0, b1, b2, a0, a1, a2) = match mode {
+        ShelfMode::LowShelf => (
+            a * ((a + 1.0) - (a - 1.0) * cosw + two_sqrt_a_alpha),
+            2.0 * a * ((a - 1.0) - (a + 1.0) * cosw),
+            a * ((a + 1.0) - (a - 1.0) * cosw - two_sqrt_a_alpha),
+            (a + 1.0) + (a - 1.0) * cosw + two_sqrt_a_alpha,
+            -2.0 * ((a - 1.0) + (a + 1.0) * cosw),
+            (a + 1.0) + (a - 1.0) * cosw - two_sqrt_a_alpha,
+        ),
+        ShelfMode::HighShelf => (
+            a * ((a + 1.0) + (a - 1.0) * cosw + two_sqrt_a_alpha),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * cosw),
+            a * ((a + 1.0) + (a - 1.0) * cosw - two_sqrt_a_alpha),
+            (a + 1.0) - (a - 1.0) * cosw + two_sqrt_a_alpha,
+            2.0 * ((a - 1.0) - (a + 1.0) * cosw),
+            (a + 1.0) - (a - 1.0) * cosw - two_sqrt_a_alpha,
+        ),
+    };
+
+    SosCoeffs {
+        b0: b0 / a0,
+        b1: b1 / a0,
+        b2: b2 / a0,
+        a1: a1 / a0,
+        a2: a2 / a0,
+    }
+}
+
+/// Second-order notch section computed in `f64`.
+fn biquad_notch_f64(f0: f64, q: f64, sr: f64) -> SosCoeffs {
+    let omega = TAU * f0 / sr.max(1.0);
+    let alpha = omega.sin() / (2.0 * q.max(0.025));
+    let cosw = omega.cos();
+    let a0 = 1.0 + alpha;
+    SosCoeffs {
+        b0: 1.0 / a0,
+        b1: (-2.0 * cosw) / a0,
+        b2: 1.0 / a0,
+        a1: (-2.0 * cosw) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+/// Second-order constant-skirt-gain bandpass section computed in `f64`.
+fn biquad_bandpass_f64(f0: f64, q: f64, sr: f64) -> SosCoeffs {
+    let omega = TAU * f0 / sr.max(1.0);
+    let alpha = omega.sin() / (2.0 * q.max(0.025));
+    let cosw = omega.cos();
+    let a0 = 1.0 + alpha;
+    SosCoeffs {
+        b0: alpha / a0,
+        b1: 0.0,
+        b2: -alpha / a0,
+        a1: (-2.0 * cosw) / a0,
+        a2: (1.0 - alpha) / a0,
+    }
+}
+
+/// Second-order all-pass section computed in `f64`.
+fn biquad_allpass_f64(f0: f64, q: f64, sr: f64) -> SosCoeffs {
+    let omega = TAU * f0 / sr.max(1.0);
+    let alpha = omega.sin() / (2.0 * q.max(0.025));
+    let cosw = omega.cos();
+    let a0 = 1.0 + alpha;
+    SosCoeffs {
+        b0: (1.0 - alpha) / a0,
+        b1: (-2.0 * cosw) / a0,
+        b2: (1.0 + alpha) / a0,
         a1: (-2.0 * cosw) / a0,
         a2: (1.0 - alpha) / a0,
     }
@@ -821,9 +931,7 @@ fn design_sections_for(
         }
         let mut count = k_floor;
         if frac > 1e-4 && count < MAX_BAND_SECTIONS {
-            out[count] = SosCoeffs::from_biquad_coefficients(
-                BiquadCoefficients::peaking(f0, q, -24.0 * frac, sr),
-            );
+            out[count] = biquad_peaking_f64(f0 as f64, q as f64, (-24.0 * frac) as f64, sr as f64);
             count += 1;
         }
         return count;
@@ -961,51 +1069,35 @@ fn build_base_into(
 
     match shape {
         FilterShape::Bell => {
-            out[0] =
-                SosCoeffs::from_biquad_coefficients(BiquadCoefficients::peaking(f0, q, gain_db, sr));
+            out[0] = biquad_peaking_f64(f0 as f64, q as f64, gain_db as f64, sr as f64);
             1
         }
         FilterShape::LowShelf => {
-            out[0] = SosCoeffs::from_tuple(ShelfFilter::coefficients(
-                sr,
-                f0,
-                gain_db,
-                q,
-                ShelfMode::LowShelf,
-            ));
+            out[0] = biquad_shelf_f64(ShelfMode::LowShelf, f0 as f64, gain_db as f64, q as f64, sr as f64);
             1
         }
         FilterShape::HighShelf => {
-            out[0] = SosCoeffs::from_tuple(ShelfFilter::coefficients(
-                sr,
-                f0,
-                gain_db,
-                q,
-                ShelfMode::HighShelf,
-            ));
+            out[0] = biquad_shelf_f64(ShelfMode::HighShelf, f0 as f64, gain_db as f64, q as f64, sr as f64);
             1
         }
         FilterShape::LowCut => {
-            out[0] =
-                SosCoeffs::from_biquad_coefficients(BiquadCoefficients::highpass(f0, q, sr));
+            out[0] = biquad_cut_f64(true, f0 as f64, q as f64, sr as f64);
             1
         }
         FilterShape::HighCut => {
-            out[0] =
-                SosCoeffs::from_biquad_coefficients(BiquadCoefficients::lowpass(f0, q, sr));
+            out[0] = biquad_cut_f64(false, f0 as f64, q as f64, sr as f64);
             1
         }
         FilterShape::Notch => {
-            out[0] = SosCoeffs::from_biquad_coefficients(BiquadCoefficients::notch(f0, q, sr));
+            out[0] = biquad_notch_f64(f0 as f64, q as f64, sr as f64);
             1
         }
         FilterShape::BandPass => {
-            out[0] =
-                SosCoeffs::from_biquad_coefficients(BiquadCoefficients::bandpass(f0, q, sr));
+            out[0] = biquad_bandpass_f64(f0 as f64, q as f64, sr as f64);
             1
         }
         FilterShape::AllPass => {
-            out[0] = SosCoeffs::from_biquad_coefficients(BiquadCoefficients::allpass(f0, q, sr));
+            out[0] = biquad_allpass_f64(f0 as f64, q as f64, sr as f64);
             1
         }
         FilterShape::TiltShelf => {
@@ -1016,13 +1108,13 @@ fn build_base_into(
                 tilt.set_tilt_gains(f0, low_lin, g_lin);
                 out[0] = SosCoeffs::from_tuple(tilt.biquad_coefficients());
             } else {
-                let mut sec = SosCoeffs::from_tuple(ShelfFilter::coefficients(
-                    sr,
-                    f0,
-                    gain_db,
-                    q,
+                let mut sec = biquad_shelf_f64(
                     ShelfMode::HighShelf,
-                ));
+                    f0 as f64,
+                    gain_db as f64,
+                    q as f64,
+                    sr as f64,
+                );
                 // Shift HighShelf by -gain_db/2 so DC = -gain_db/2, pivot = 0 dB, Nyquist = +gain_db/2.
                 let shift = 10.0_f64.powf(-(gain_db as f64) / 40.0);
                 sec.b0 *= shift;
@@ -1937,7 +2029,7 @@ impl FilterBand {
                     | FilterShape::Notch
                     | FilterShape::BandPass
                     | FilterShape::AllPass => {
-                        SosCoeffs::from_biquad_coefficients(BiquadCoefficients::bandpass(f0, q, sr))
+                        biquad_bandpass_f64(f0 as f64, q as f64, sr as f64)
                     }
                 };
                 self.det_active = 1;
@@ -1972,9 +2064,7 @@ impl FilterBand {
             FilterShape::Bell
             | FilterShape::Notch
             | FilterShape::BandPass
-            | FilterShape::AllPass => SosCoeffs::from_biquad_coefficients(
-                BiquadCoefficients::bandpass(f0, q.max(0.7071), sr),
-            ),
+            | FilterShape::AllPass => biquad_bandpass_f64(f0 as f64, q.max(0.7071) as f64, sr as f64),
         };
         self.solo_sections = [solo_sec, solo_sec];
         self.solo_active = 2;
