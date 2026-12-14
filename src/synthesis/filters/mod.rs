@@ -61,7 +61,8 @@ pub use parametric_eq::ParametricEq;
 pub use sallen_key::{SallenKeyFilter, SallenKeyMode};
 pub use shelf::{ShelfFilter, ShelfMode};
 pub use spectral_dynamics::{
-    DEFAULT_SPECTRAL_FFT_SIZE, SpectralDynamicsBand, SpectralDynamicsConfig,
+    DEFAULT_SPECTRAL_FFT_SIZE, MAX_SPECTRAL_BANDS, SpectralBandConfig, SpectralDynamicsBand,
+    SpectralDynamicsBank, SpectralDynamicsConfig,
 };
 pub use linkwitz_riley::{LinkwitzRileyCrossover, CrossoverOrder};
 pub use formant::FormantFilter;
