@@ -790,4 +790,103 @@ mod tests {
             "expected strong sidechain compression in Natural Phase, max_out={max_out}"
         );
     }
+
+    #[test]
+    fn free_trigger_range_and_audition_in_natural_phase_and_filter_chain() {
+        use crate::synthesis::filters::TriggerRange;
+
+        let sr = 48_000.0_f32;
+        let setup_band = |band: &mut FilterBand| {
+            band.configure(FilterShape::Bell, 250.0, 0.0, 1.2);
+            let _ = band.set_dynamics(BandDynamics {
+                enabled: true,
+                mode: DynamicEqMode::Compress,
+                threshold_db: -24.0,
+                ratio: 8.0,
+                range_db: 12.0,
+                knee_db: 0.0,
+                attack_ms: 1.0,
+                release_ms: 40.0,
+                trigger_range: TriggerRange::Custom {
+                    low_hz: 2_000.0,
+                    high_hz: 6_000.0,
+                },
+                ..BandDynamics::default()
+            });
+            band.snap_ramp();
+        };
+
+        // 1. FilterChain custom trigger range + audition
+        let mut fc = FilterChain::new(sr, 2);
+        setup_band(fc.band_mut(0).unwrap());
+
+        let mut fc_low_key_max = 0.0_f32;
+        for i in 0..4096 {
+            let s = 0.5 * (TAU * 250.0 * i as f64 / sr as f64).sin() as f32;
+            let _ = fc.process_stereo(s, s);
+            if i > 3000 {
+                fc_low_key_max = fc_low_key_max.max(fc.band(0).unwrap().gain_reduction_db().abs());
+            }
+        }
+        assert!(fc_low_key_max < 0.5, "250 Hz should not trigger 2-6 kHz SC filter: {fc_low_key_max}");
+
+        let mut fc_hi_key_gr = 0.0_f32;
+        for i in 0..4096 {
+            let s = (0.1 * (TAU * 250.0 * i as f64 / sr as f64).sin()
+                + 0.5 * (TAU * 3_000.0 * i as f64 / sr as f64).sin()) as f32;
+            let _ = fc.process_stereo(s, s);
+            if i > 3000 {
+                fc_hi_key_gr = fc_hi_key_gr.max(fc.band(0).unwrap().gain_reduction_db().abs());
+            }
+        }
+        assert!(fc_hi_key_gr > 4.0, "3 kHz should trigger 2-6 kHz SC filter: {fc_hi_key_gr}");
+
+        // Audition passes 3 kHz and attenuates 250 Hz by >15 dB
+        fc.band_mut(0).unwrap().set_audition_trigger(true);
+        assert!(fc.has_audition());
+        let mut rms_250 = 0.0_f64;
+        let mut rms_3k = 0.0_f64;
+        for i in 0..4096 {
+            let s250 = (0.5 * (TAU * 250.0 * i as f64 / sr as f64).sin()) as f32;
+            let (ol, _) = fc.process_stereo(s250, s250);
+            if i > 2048 {
+                rms_250 += (ol as f64) * (ol as f64);
+            }
+        }
+        fc.reset();
+        for i in 0..4096 {
+            let s3k = (0.5 * (TAU * 3_000.0 * i as f64 / sr as f64).sin()) as f32;
+            let (ol, _) = fc.process_stereo(s3k, s3k);
+            if i > 2048 {
+                rms_3k += (ol as f64) * (ol as f64);
+            }
+        }
+        let db_diff = 10.0 * (rms_3k / rms_250.max(1e-18)).log10();
+        assert!(db_diff > 15.0, "Audition should pass 3k vs 250Hz by >15dB, got {db_diff}");
+
+        // 2. NaturalPhaseFilterChain audition
+        let mut np = NaturalPhaseFilterChain::new(sr, 2);
+        setup_band(np.band_mut(0).unwrap());
+        np.band_mut(0).unwrap().set_audition_trigger(true);
+        assert!(np.has_audition());
+        let mut np_rms_250 = 0.0_f64;
+        let mut np_rms_3k = 0.0_f64;
+        for i in 0..4096 {
+            let s250 = (0.5 * (TAU * 250.0 * i as f64 / sr as f64).sin()) as f32;
+            let (ol, _) = np.process_stereo(s250, s250);
+            if i > 2048 {
+                np_rms_250 += (ol as f64) * (ol as f64);
+            }
+        }
+        np.reset();
+        for i in 0..4096 {
+            let s3k = (0.5 * (TAU * 3_000.0 * i as f64 / sr as f64).sin()) as f32;
+            let (ol, _) = np.process_stereo(s3k, s3k);
+            if i > 2048 {
+                np_rms_3k += (ol as f64) * (ol as f64);
+            }
+        }
+        let np_db_diff = 10.0 * (np_rms_3k / np_rms_250.max(1e-18)).log10();
+        assert!(np_db_diff > 15.0, "NaturalPhase Audition diff={np_db_diff}");
+    }
 }
