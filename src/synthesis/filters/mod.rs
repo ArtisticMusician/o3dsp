@@ -77,8 +77,8 @@ pub use constant_q_graphic_eq::{
     MAX_GRAPHIC_EQ_BANDS,
 };
 pub use curve_fit::{
-    DetectedPeak, FitResult, FittedBand, apply_fitted_bands, detect_spectrum_peak,
-    evaluate_curve_distance, fit_filter_chain, fit_freehand_curve, peak_to_filter,
+    DetectedPeak, FitResult, FittedBand, SketchBand, apply_fitted_bands, detect_spectrum_peak,
+    evaluate_curve_distance, fit_eq_sketch, fit_filter_chain, fit_freehand_curve, peak_to_filter,
 };
 pub use dynamic_adaptive_filter::{
     AdaptiveFilterMode, AdaptiveModSource, AdaptiveTarget, DynamicAdaptiveFilter,
