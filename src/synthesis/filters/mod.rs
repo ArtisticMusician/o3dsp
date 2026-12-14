@@ -10,6 +10,7 @@
 
 pub mod allpass;
 pub mod biquad;
+pub mod character;
 pub mod comb;
 pub mod dc_blocker;
 pub mod filter_band;
@@ -39,6 +40,7 @@ pub mod tilt;
 
 pub use allpass::AllpassFilter;
 pub use biquad::{BiquadFilter, BiquadType};
+pub use character::{CharacterMode, CharacterProcessor};
 pub use comb::CombFilter;
 pub use dc_blocker::DcBlocker;
 pub use filter_band::{
